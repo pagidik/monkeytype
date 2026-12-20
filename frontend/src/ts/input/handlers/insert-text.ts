@@ -29,7 +29,11 @@ import { getCurrentInput, logTestEvent } from "../../test/engine/events/data";
 import { getCommitCharacterType, normalizeData } from "../helpers/util";
 import { areAllWordsGenerated } from "../../test/engine/words-generator";
 import { isComposing, flashKeymapKey } from "../../states/test";
-import { getActiveWordIndex, isTestActive } from "../../test/engine/state";
+import {
+  getActiveWordIndex,
+  isTestActive,
+  isTestFinished,
+} from "../../test/engine/state";
 import { DeleteInputType } from "@monkeytype/schemas/event-log";
 import { isWordRendered } from "../../states/words-render";
 
@@ -147,6 +151,7 @@ export async function onInsertText(options: OnInsertTextParams): Promise<void> {
         data: char,
         lastInMultiIndex: i === options.data.length - 1,
       });
+      if (isTestFinished()) return;
     }
     return;
   }
@@ -306,7 +311,19 @@ export async function onInsertText(options: OnInsertTextParams): Promise<void> {
     handleDeleteOnError(now);
   }
 
-  if (lastInMultiOrSingle) {
+  // One IME commit can contain a mistake or a word boundary before its
+  // final character. Check each insert, but only paint the last one.
+  const difficultyFailed =
+    !isComposing() &&
+    checkIfFailedDueToDifficulty({
+      data,
+      testInput,
+      targetWord: currentWord,
+      correct,
+      commitCharacterType,
+    });
+
+  if (lastInMultiOrSingle || difficultyFailed) {
     afterTestTextInput(correct, visualInputOverride, goingToNextWord);
   }
 
@@ -321,6 +338,11 @@ export async function onInsertText(options: OnInsertTextParams): Promise<void> {
     });
     lastBurst = result.lastBurst;
     increasedWordIndex = result.increasedWordIndex;
+  }
+
+  if (difficultyFailed) {
+    TestLogic.fail("difficulty");
+    return;
   }
 
   //this COULD be the next word because we are awaiting goToNextWord
@@ -342,16 +364,6 @@ export async function onInsertText(options: OnInsertTextParams): Promise<void> {
 
   if (!isComposing() && lastInMultiOrSingle) {
     if (
-      checkIfFailedDueToDifficulty({
-        data,
-        testInput: testInput,
-        targetWord: currentWord,
-        correct,
-        commitCharacterType,
-      })
-    ) {
-      TestLogic.fail("difficulty");
-    } else if (
       increasedWordIndex &&
       checkIfFailedDueToMinBurst({
         testInputWithData: testInput + data,

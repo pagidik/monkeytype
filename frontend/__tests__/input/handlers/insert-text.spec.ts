@@ -28,6 +28,7 @@ vi.mock("../../../src/ts/input/input-element", () => ({
 
 const mockState = vi.hoisted(() => ({
   activeWordIndex: 0,
+  finished: false as boolean,
   correctShiftUsed: true as boolean,
   // words that have scrolled off the screen and been removed from the dom
   wordsScrolledOff: new Set<number>(),
@@ -74,7 +75,8 @@ vi.mock("../../../src/ts/test/engine/test-words", () => {
 
 vi.mock("../../../src/ts/test/engine/state", () => ({
   getActiveWordIndex: () => mockState.activeWordIndex,
-  isTestActive: () => true,
+  isTestActive: () => !mockState.finished,
+  isTestFinished: () => mockState.finished,
   wordsHaveNewline: () => false,
   getTestEnd: () => null,
   getKoreanStatus: () => false,
@@ -112,8 +114,12 @@ vi.mock("../../../src/ts/states/words-render", () => ({
 }));
 vi.mock("../../../src/ts/test/test-logic", () => ({
   startTest: vi.fn(),
-  fail: vi.fn(),
-  finish: vi.fn(),
+  fail: vi.fn(() => {
+    mockState.finished = true;
+  }),
+  finish: vi.fn(() => {
+    mockState.finished = true;
+  }),
   addWord: vi.fn(),
 }));
 vi.mock("../../../src/ts/test/weak-spot", () => ({ updateScore: vi.fn() }));
@@ -126,12 +132,9 @@ vi.mock("../../../src/ts/test/engine/words-generator", () => ({
 vi.mock("../../../src/ts/input/handlers/before-insert-text", () => ({
   onBeforeInsertText: () => false,
 }));
-vi.mock("../../../src/ts/input/helpers/fail-or-finish", () => ({
-  checkIfFailedDueToDifficulty: () => false,
-  checkIfFailedDueToMinBurst: () => false,
-  checkIfFinished: () => false,
-}));
 
+import { fail, finish } from "../../../src/ts/test/test-logic";
+import { afterTestTextInput } from "../../../src/ts/input/helpers/after-input";
 import { onInsertText } from "../../../src/ts/input/handlers/insert-text";
 import {
   resetTestEvents,
@@ -209,12 +212,13 @@ function deletesForWord(
     .map((e) => [e.data.inputType, e.data.charIndex, e.data.inputValue]);
 }
 
-describe("onInsertText - delete on error", () => {
+describe("onInsertText", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetTestEvents();
     TestWords.resetWords();
     mockState.activeWordIndex = 0;
+    mockState.finished = false;
     mockState.correctShiftUsed = true;
     mockState.wordsScrolledOff.clear();
     setInput("");
@@ -228,6 +232,68 @@ describe("onInsertText - delete on error", () => {
       oppositeShiftMode: "off",
       keymapMode: "off",
       blindMode: false,
+    });
+  });
+
+  describe("multi-character input", () => {
+    it("fails master on the first mistake even if the last character matches", async () => {
+      replaceConfig({ difficulty: "master", deleteOnError: "off" });
+      pushWords("日本", "語");
+      setInput("二本");
+      await onInsertText({
+        data: "二本",
+        now: 1000,
+        isCompositionEnding: true,
+      });
+
+      expect(fail).toHaveBeenCalledExactlyOnceWith("difficulty");
+      expect(getInput()).toBe("二");
+      expect(inputEventsForWord(0)).toHaveLength(1);
+      expect(afterTestTextInput).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        false,
+      );
+      expect(finish).not.toHaveBeenCalled();
+    });
+
+    it("fails expert on a wrong word committed inside one insert", async () => {
+      replaceConfig({ difficulty: "expert", deleteOnError: "off" });
+      pushWords("cat", "sat");
+      await type("cut s");
+
+      expect(fail).toHaveBeenCalledExactlyOnceWith("difficulty");
+      expect(inputEventsForWord(1)).toHaveLength(0);
+    });
+
+    it("batches display updates without dropping mistakes in normal mode", async () => {
+      replaceConfig({ difficulty: "normal", deleteOnError: "off" });
+      pushWords("cat", "sat");
+      await type("cut");
+
+      expect(fail).not.toHaveBeenCalled();
+      expect(getInput()).toBe("cut");
+      expect(inputEventsForWord(0)).toMatchObject([
+        { data: { data: "c", correct: true } },
+        { data: { data: "u", correct: false } },
+        { data: { data: "t", correct: true } },
+      ]);
+      expect(afterTestTextInput).toHaveBeenCalledTimes(1);
+    });
+
+    it("accepts a correct composition in master", async () => {
+      replaceConfig({ difficulty: "master", deleteOnError: "off" });
+      pushWords("日本", "語");
+      setInput("日本");
+      await onInsertText({
+        data: "日本",
+        now: 1000,
+        isCompositionEnding: true,
+      });
+
+      expect(fail).not.toHaveBeenCalled();
+      expect(getInput()).toBe("日本");
+      expect(inputEventsForWord(0)).toHaveLength(2);
     });
   });
 
